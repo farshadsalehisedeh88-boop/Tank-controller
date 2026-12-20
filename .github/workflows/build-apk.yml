@@ -33,9 +33,33 @@ jobs:
       - name: Cache Android SDK/NDK
         uses: actions/cache@v4
         with:
-          path: ~/.buildozer
+          path: |
+            ~/.buildozer
+            ~/.gradle/caches
           key: buildozer-global-${{ hashFiles('buildozer.spec') }}
           restore-keys: buildozer-global-
+
+      # علت خطای قبلی: Maven Central به سرورهای گیت‌هاب خطای 429 (Too Many Requests) می‌دهد و jcenter مرده است.
+      # همهٔ مخزن‌ها را به آینهٔ رسمی گوگل از Maven Central هدایت می‌کنیم.
+      - name: Gradle mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def fix = { repo ->
+            if (repo instanceof MavenArtifactRepository) {
+              def u = repo.url.toString()
+              if (u.contains('repo1.maven.org') || u.contains('repo.maven.apache.org') || u.contains('jcenter')) {
+                repo.url = mirror
+              }
+            }
+          }
+          allprojects {
+            buildscript.repositories.all(fix)
+            repositories.all(fix)
+          }
+          GRADLE
+          printf 'org.gradle.internal.http.connectionTimeout=120000\norg.gradle.internal.http.socketTimeout=120000\n' >> ~/.gradle/gradle.properties
 
       - name: Install system dependencies
         run: |
@@ -55,7 +79,14 @@ jobs:
 
       - name: Build APK
         shell: bash
-        run: buildozer -v android debug 2>&1 | tee build.log
+        run: |
+          ok=0
+          for i in 1 2 3; do
+            echo "=== build attempt $i ===" | tee -a build.log
+            if buildozer -v android debug 2>&1 | tee -a build.log; then ok=1; break; fi
+            sleep 20
+          done
+          [ "$ok" = 1 ]
 
       - name: Save log tail
         if: always()
